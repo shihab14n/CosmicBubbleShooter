@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Cosmic Bubble Shooter</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#070923;color:white;
+ font-family:Arial,sans-serif;text-align:center;
+ overflow:hidden;
+}
+h1{color:#ffe477;font-size:25px;text-shadow:0 0 15px #ffb52c}
+#top{
+ display:flex;justify-content:space-around;
+ padding:9px 3px;font-size:15px;
+}
+#game{display:block;width:min(100vw,440px);height:auto;margin:auto;touch-action:none}
+button{
+ border:0;border-radius:25px;padding:13px 24px;
+ background:linear-gradient(135deg,#ffe66d,#ff9d25);
+ color:#24133b;font-size:16px;font-weight:bold;
+ margin:6px;min-width:125px;
+}
+button:active{transform:scale(.96)}
+#menu,#pause,#gameover{
+ position:fixed;inset:0;z-index:5;
+ display:flex;flex-direction:column;
+ justify-content:center;align-items:center;
+ background:radial-gradient(circle at center,#25215d,#070923 75%);
+ padding:20px;
+}
+#pause,#gameover{display:none}
+.logo{font-size:38px;margin:10px;text-shadow:0 0 20px #8a61ff}
+.subtitle{color:#b9caff;margin:5px 0 25px}
+.panel{
+ background:#ffffff12;border:1px solid #ffffff33;
+ border-radius:22px;padding:20px;width:min(90%,340px);
+ box-shadow:0 0 30px #6e43ff33;
+}
+.small{font-size:13px;color:#bbc6ee;margin-top:18px}
+#controls{margin:6px}
+#controls button{min-width:105px;padding:10px 15px;font-size:14px}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+
+<div id="menu">
+ <div class="logo">🌌</div>
+ <h1>COSMIC<br>BUBBLE SHOOTER</h1>
+ <div class="subtitle">✨ POP • AIM • WIN ✨</div>
+ <div class="panel">
+  <h2>WELCOME PLAYER!</h2>
+  <p>🏆 Best Score: <b id="menuBest">0</b></p>
+  <button onclick="startGame()">▶ PLAY GAME</button>
+  <button onclick="toggleSound()">🔊 SOUND ON</button>
+  <p class="small">Match 3 or more bubbles of the same color!</p>
+ </div>
+ <p class="small">COSMIC ARCADE EDITION</p>
+</div>
+
+<div id="top">
+ <span>⭐ Score: <b id="score">0</b></span>
+ <span>🏆 Best: <b id="best">0</b></span>
+ <span>🎯 Level: <b id="level">1</b></span>
+</div>
+
+<canvas id="game" width="400" height="700"></canvas>
+
+<div id="controls">
+ <button onclick="pauseGame()">⏸ PAUSE</button>
+ <button onclick="toggleSound()" id="soundBtn">🔊 SOUND</button>
+</div>
+
+<div id="pause">
+ <div class="logo">⏸️</div>
+ <h1>GAME PAUSED</h1>
+ <div class="panel">
+  <button onclick="resumeGame()">▶ RESUME</button>
+  <button onclick="restartGame()">🔄 RESTART</button>
+  <button onclick="goMenu()">🏠 MAIN MENU</button>
+ </div>
+</div>
+
+<div id="gameover">
+ <div class="logo">💀</div>
+ <h1>GAME OVER</h1>
+ <div class="panel">
+  <h2>Your Score</h2>
+  <h1 id="finalScore">0</h1>
+  <p>🏆 Best: <b id="finalBest">0</b></p>
+  <button onclick="restartGame()">🔄 TRY AGAIN</button>
+  <button onclick="goMenu()">🏠 MAIN MENU</button>
+ </div>
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+const W=400,H=700,R=16,COLS=10,ROWS=18;
+const COLORS=["#ff405e","#39d9ff","#7cff62","#bd68ff","#ffd447"];
+
+let grid=[],score=0,level=1;
+let current,next,angle=-Math.PI/2;
+let dragging=false,projectile=null,particles=[];
+let state="menu",soundEnabled=true,audioCtx=null;
+let bestScore=Number(localStorage.getItem("cosmicBest")||0);
+let lastTime=0;
+
+function randomColor(){
+ return COLORS[Math.floor(Math.random()*COLORS.length)];
+}
+function bubble(x,y,color){return {x,y,color};}
+function cellX(r,q){return 22+q*35+(r%2)*17;}
+function cellY(r){return 42+r*31;}
+
+function neighbors(r,q){
+ const s=r%2===0?-1:0;
+ return [[r,q-1],[r,q+1],[r-1,q+s],[r-1,q+s+1],
+ [r+1,q+s],[r+1,q+s+1]]
+ .filter(([a,b])=>a>=0&&a<ROWS&&b>=0&&b<COLS);
+}
+
+function playSound(type){
+ if(!soundEnabled)return;
+ try{
+  audioCtx=audioCtx||new(window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state==="suspended")audioCtx.resume();
+  const osc=audioCtx.createOscillator();
+  const gain=audioCtx.createGain();
+  osc.connect(gain);gain.connect(audioCtx.destination);
+  const now=audioCtx.currentTime;
+  osc.type=type==="pop"?"sine":"triangle";
+  osc.frequency.setValueAtTime(type==="pop"?650:260,now);
+  osc.frequency.exponentialRampToValueAtTime(type==="pop"?180:120,now+.12);
+  gain.gain.setValueAtTime(.12,now);
+  gain.gain.exponentialRampToValueAtTime(.001,now+.15);
+  osc.start(now);osc.stop(now+.16);
+ }catch(e){}
+}
+
+function toggleSound(){
+ soundEnabled=!soundEnabled;
+ const label=soundEnabled?"🔊 SOUND":"🔇 MUTED";
+ document.getElementById("soundBtn").textContent=label;
+ const menuButton=document.querySelector("#menu button:nth-of-type(1)");
+ document.querySelector("#menu button:nth-of-type(2)").textContent=
+ soundEnabled?"🔊 SOUND ON":"🔇 SOUND OFF";
+ if(soundEnabled)playSound("shot");
+}
+
+function updateInfo(){
+ if(score>bestScore){
+  bestScore=score;
+  localStorage.setItem("cosmicBest",bestScore);
+ }
+ document.getElementById("score").textContent=score;
+ document.getElementById("best").textContent=bestScore;
+ document.getElementById("level").textContent=level;
+ document.getElementById("menuBest").textContent=bestScore;
+}
+
+function initBoard(){
+ grid=Array.from({length:ROWS},()=>Array(COLS).fill(null));
+ const startRows=Math.min(9+Math.floor((level-1)/2),14);
+ for(let r=0;r<startRows;r++){
+  for(let q=0;q<COLS;q++){
+   grid[r][q]=bubble(cellX(r,q),cellY(r),randomColor());
+  }
+ }
+ current=randomColor();next=randomColor();
+ projectile=null;particles=[];angle=-Math.PI/2;
+ updateInfo();
+}
+
+function startGame(){
+ score=0;level=1;
+ initBoard();
+ state="playing";
+ document.getElementById("menu").style.display="none";
+ document.getElementById("pause").style.display="none";
+ document.getElementById("gameover").style.display="none";
+ document.getElementById("top").classList.remove("hidden");
+ document.getElementById("controls").classList.remove("hidden");
+ canvas.classList.remove("hidden");
+}
+
+function pauseGame(){
+ if(state!=="playing")return;
+ state="paused";
+ document.getElementById("pause").style.display="flex";
+}
+function resumeGame(){
+ if(state!=="paused")return;
+ state="playing";
+ document.getElementById("pause").style.display="none";
+}
+function restartGame(){
+ score=0;level=1;
+ initBoard();
+ state="playing";
+ document.getElementById("pause").style.display="none";
+ document.getElementById("gameover").style.display="none";
+ document.getElementById("menu").style.display="none";
+}
+function goMenu(){
+ state="menu";
+ document.getElementById("menu").style.display="flex";
+ document.getElementById("pause").style.display="none";
+ document.getElementById("gameover").style.display="none";
+ document.getElementById("top").classList.add("hidden");
+ document.getElementById("controls").classList.add("hidden");
+ canvas.classList.add("hidden");
+ updateInfo();
+}
+function endGame(){
+ state="gameover";
+ updateInfo();
+ document.getElementById("finalScore").textContent=score;
+ document.getElementById("finalBest").textContent=bestScore;
+ document.getElementById("gameover").style.display="flex";
+}
+
+function drawBackground(){
+ ctx.fillStyle="#090d2c";ctx.fillRect(0,0,W,H);
+ for(let i=0;i<75;i++){
+  ctx.fillStyle="rgba(255,255,255,.4)";
+  ctx.fillRect((i*83)%W,(i*137)%H,1.5,1.5);
+ }
+}
+
+function drawBubble(b){
+ if(!b)return;
+ const g=ctx.createRadialGradient(b.x-6,b.y-7,2,b.x,b.y,R);
+ g.addColorStop(0,"#fff");g.addColorStop(.2,b.color);
+ g.addColorStop(1,"#17183c");
+ ctx.beginPath();ctx.arc(b.x,b.y,R,0,Math.PI*2);
+ ctx.fillStyle=g;ctx.fill();
+ ctx.lineWidth=2;ctx.strokeStyle="#ffffff88";ctx.stroke();
+}
+
+function drawAim(){
+ let dx=Math.cos(angle),dy=Math.sin(angle),x=200,y=625;
+ ctx.beginPath();ctx.setLineDash([5,8]);
+ ctx.strokeStyle="#ffffffaa";ctx.lineWidth=2;ctx.moveTo(x,y);
+ for(let i=0;i<100;i++){
+  x+=dx*7;y+=dy*7;
+  if(x<R||x>W-R){dx=-dx;x=Math.max(R,Math.min(W-R,x));}
+  if(y<20)break;
+  ctx.lineTo(x,y);
+ }
+ ctx.stroke();ctx.setLineDash([]);
+}
+
+function makePop(x,y,color){
+ for(let i=0;i<12;i++){
+  const a=Math.random()*Math.PI*2,s=1+Math.random()*4;
+  particles.push({x,y,dx:Math.cos(a)*s,dy:Math.sin(a)*s,life:1,color});
+ }
+}
+
+function render(){
+ drawBackground();
+
+ for(let r=0;r<ROWS;r++)
+  for(let q=0;q<COLS;q++)drawBubble(grid[r]?.[q]);
+
+ for(let i=particles.length-1;i>=0;i--){
+  const p=particles[i];p.x+=p.dx;p.y+=p.dy;p.life-=.035;
+  ctx.globalAlpha=Math.max(0,p.life);
+  ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,3,0,Math.PI*2);ctx.fill();
+  ctx.globalAlpha=1;
+  if(p.life<=0)particles.splice(i,1);
+ }
+
+ if(state!=="menu"&&state!=="gameover"){
+  if(state==="playing")drawAim();
+  drawBubble(bubble(200,625,current));
+  ctx.fillStyle="#ffbd35";
+  ctx.beginPath();ctx.arc(200,655,27,Math.PI,0);ctx.fill();
+  ctx.fillStyle="white";ctx.font="bold 16px Arial";ctx.fillText("NEXT",320,602);
+  drawBubble(bubble(340,635,next));
+  if(projectile)drawBubble(projectile);
+ }
+}
+
+function getPointer(e){
+ const rect=canvas.getBoundingClientRect();
+ return {x:(e.clientX-rect.left)*W/rect.width,y:(e.clientY-rect.top)*H/rect.height};
+}
+function setAim(p){
+ angle=Math.atan2(p.y-625,p.x-200);
+ angle=Math.max(-Math.PI+.18,Math.min(-.18,angle));
+}
+
+canvas.addEventListener("pointerdown",e=>{
+ if(state!=="playing")return;
+ e.preventDefault();
+ const p=getPointer(e);
+ if(!projectile&&p.x>=300&&p.x<=390&&p.y>=590&&p.y<=680){
+  const t=current;current=next;next=t;return;
+ }
+ dragging=true;setAim(p);
+});
+canvas.addEventListener("pointermove",e=>{
+ if(dragging&&state==="playing"){e.preventDefault();setAim(getPointer(e));}
+});
+canvas.addEventListener("pointerup",e=>{
+ if(!dragging)return;
+ dragging=false;
+ if(state==="playing"){setAim(getPointer(e));shoot();}
+});
+canvas.addEventListener("pointercancel",()=>dragging=false);
+
+function findSlot(x,y){
+ let best=null,dist=Infinity;
+ for(let r=0;r<ROWS;r++)for(let q=0;q<COLS;q++){
+  if(grid[r][q])continue;
+  if(!neighbors(r,q).some(([a,b])=>grid[a][b]))continue;
+  const bx=cellX(r,q),by=cellY(r),d=Math.hypot(bx-x,by-y);
+  if(d<dist){dist=d;best={r,q,x:bx,y:by};}
+ }
+ return best;
+}
+
+function shoot(){
+ if(state!=="playing"||projectile)return;
+ playSound("shot");
+ projectile={x:200,y:625,dx:Math.cos(angle)*8,dy:Math.sin(angle)*8,color:current};
+ current=next;next=randomColor();
+}
+
+function resolveShot(){
+ const p=projectile;projectile=null;
+ const slot=findSlot(p.x,p.y);
+ if(!slot){endGame();return;}
+ grid[slot.r][slot.q]=bubble(slot.x,slot.y,p.color);
+ removeMatches(slot.r,slot.q);
+ if(state!=="playing")return;
+ if(grid.some(row=>row.some(b=>b&&b.y>575)))endGame();
+}
+
+function removeMatches(r,q){
+ const start=grid[r][q];if(!start)return;
+ const stack=[[r,q]],visited=new Set(),group=[];
+ while(stack.length){
+  const [a,b]=stack.pop(),key=a+","+b;
+  if(visited.has(key))continue;
+  visited.add(key);
+  const item=grid[a][b];
+  if(!item||item.color!==start.color)continue;
+  group.push([a,b]);
+  for(const [nr,nq] of neighbors(a,b))
+   if(grid[nr][nq]&&grid[nr][nq].color===start.color)stack.push([nr,nq]);
+ }
+ if(group.length<3)return;
+
+ group.forEach(([a,b])=>{
+  const item=grid[a][b];
+  makePop(item.x,item.y,item.color);
+  grid[a][b]=null;
+ });
+ playSound("pop");score+=group.length*10;
+ removeFloating();updateInfo();
+
+ if(grid.every(row=>row.every(b=>!b))){
+  level++;initBoard();
+ }
+}
+
+function removeFloating(){
+ const connected=new Set(),stack=[];
+ for(let q=0;q<COLS;q++)if(grid[0][q])stack.push([0,q]);
+ while(stack.length){
+  const [r,q]=stack.pop(),key=r+","+q;
+  if(connected.has(key)||!grid[r][q])continue;
+  connected.add(key);
+  for(const [nr,nq] of neighbors(r,q))if(grid[nr][nq])stack.push([nr,nq]);
+ }
+ for(let r=0;r<ROWS;r++)for(let q=0;q<COLS;q++){
+  if(grid[r][q]&&!connected.has(r+","+q)){
+   makePop(grid[r][q].x,grid[r][q].y,grid[r][q].color);
+   grid[r][q]=null;score+=10;
+  }
+ }
+}
+
+function loop(time){
+ const dt=Math.min((time-lastTime)/16.67,2);lastTime=time;
+ if(state==="playing"&&projectile){
+  const p=projectile;
+  p.x+=p.dx*dt;p.y+=p.dy*dt;
+  if(p.x<R||p.x>W-R){p.dx=-p.dx;p.x=Math.max(R,Math.min(W-R,p.x));}
+  let hit=p.y<R+20;
+  for(let r=0;r<ROWS&&!hit;r++)for(let q=0;q<COLS;q++){
+   const b=grid[r][q];
+   if(b&&Math.hypot(b.x-p.x,b.y-p.y)<R*2-2){hit=true;break;}
+  }
+  if(hit)resolveShot();
+ }
+ if(state==="playing"||state==="paused")render();
+ requestAnimationFrame(loop);
+}
+
+updateInfo();
+goMenu();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
